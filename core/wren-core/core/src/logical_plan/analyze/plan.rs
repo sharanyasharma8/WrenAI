@@ -625,8 +625,9 @@ impl ModelPlanNodeBuilder {
 
 /// An aggregate is grouped after every relationship of its field is joined. Separate to-many paths
 /// multiply each other's rows. A nested to-many path can also multiply rows from an earlier model when an
-/// aggregate reads that earlier model's columns (for example, summing order totals after joining order items).
-/// Aggregates over the leaf model remain safe, as do idempotent aggregates such as MIN and MAX.
+/// aggregate reads only that model's columns (for example, summing order totals after joining order items).
+/// Aggregates at the leaf grain, aggregates that intentionally combine parent and leaf columns, and idempotent
+/// or DISTINCT aggregates are not affected by that multiplication.
 fn ensure_one_to_many_path(
     graph: &Graph<RelationNode, DatasetLink>,
     qualified_column: &DFColumn,
@@ -641,39 +642,42 @@ fn ensure_one_to_many_path(
 
     for (i, (source, target)) in to_many.iter().enumerate() {
         for (other_source, other_target) in &to_many[i + 1..] {
-            let nested_parent = if has_path_connecting(graph, *target, *other_source, None) {
-                Some(*other_source)
+            let nested_models = if has_path_connecting(graph, *target, *other_source, None) {
+                Some((*other_source, *other_target))
             } else if has_path_connecting(graph, *other_target, *source, None) {
-                Some(*source)
+                Some((*source, *target))
             } else {
                 None
             };
 
-            let has_unsafe_nested_aggregate = nested_parent.is_some_and(|parent| {
+            let has_unsafe_nested_aggregate = nested_models.is_some_and(|(parent, child)| {
                 let parent_model = graph[parent].dataset.name();
+                let child_model = graph[child].dataset.name();
                 aggregates.iter().any(|aggregate| {
                     let Expr::AggregateFunction(function) = aggregate else {
                         return false;
                     };
-                    if !matches!(
-                        function.func.name().to_ascii_lowercase().as_str(),
-                        "sum" | "count" | "avg"
-                    ) {
+                    let name = function.func.name().to_ascii_lowercase();
+                    if matches!(name.as_str(), "min" | "max") || function.params.distinct {
                         return false;
                     }
-                    find_column_exprs(std::slice::from_ref(aggregate)).iter().any(|column| {
-                        let Expr::Column(column) = column else {
-                            return false;
-                        };
-                        column
-                            .relation
-                            .as_ref()
-                            .is_some_and(|relation| relation.table() == parent_model)
-                    })
+                    let columns = find_column_exprs(&function.params.args);
+                    let references_model = |model: &str| {
+                        columns.iter().any(|column| {
+                            let Expr::Column(column) = column else {
+                                return false;
+                            };
+                            column
+                                .relation
+                                .as_ref()
+                                .is_some_and(|relation| relation.table() == model)
+                        })
+                    };
+                    references_model(parent_model) && !references_model(child_model)
                 })
             });
 
-            if nested_parent.is_none() || has_unsafe_nested_aggregate {
+            if nested_models.is_none() || has_unsafe_nested_aggregate {
                 let qualified = |node: NodeIndex| {
                     std::iter::once(
                         qualified_column.relation.as_ref().map_or("", |r| r.table()),
