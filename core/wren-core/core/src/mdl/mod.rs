@@ -1534,6 +1534,11 @@ mod test {
                             .build(),
                     )
                     .column(
+                        ColumnBuilder::new_calculated("order_count", "bigint")
+                            .expression("count(*)")
+                            .build(),
+                    )
+                    .column(
                         ColumnBuilder::new_calculated("item_units", "bigint")
                             .expression("sum(orders.items.qty)")
                             .build(),
@@ -1626,6 +1631,7 @@ mod test {
             "select spend_plus_units from customers",
             "select sum_order_totals from customers",
             "select average_order_total from customers",
+            "select order_count from customers",
         ] {
             let err = plan(sql)
                 .await
