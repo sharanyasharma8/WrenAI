@@ -1533,6 +1533,11 @@ mod test {
                             .expression("min(orders.total) + sum(orders.items.qty)")
                             .build(),
                     )
+                    .column(
+                        ColumnBuilder::new_calculated("line_item_value", "bigint")
+                            .expression("sum(orders.total * orders.items.qty)")
+                            .build(),
+                    )
                     .primary_key("c_id")
                     .build(),
             )
@@ -1610,6 +1615,9 @@ mod test {
 
         // MIN is insensitive to repeated rows, so it remains safe alongside the leaf SUM.
         plan("select min_order_plus_units from customers").await?;
+
+        // Combining a parent value with a leaf value makes the aggregate operate at leaf grain.
+        plan("select line_item_value from customers").await?;
         Ok(())
     }
 
