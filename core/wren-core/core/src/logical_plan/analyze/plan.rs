@@ -17,7 +17,6 @@ use datafusion::logical_expr::{
     col, Expr, Extension, LogicalPlan, UserDefinedLogicalNode, UserDefinedLogicalNodeCore,
 };
 use log::debug;
-use petgraph::algo::has_path_connecting;
 use petgraph::graph::NodeIndex;
 use petgraph::Graph;
 
@@ -623,8 +622,9 @@ impl ModelPlanNodeBuilder {
     }
 }
 
-/// An aggregate is grouped after every relationship of its field is joined, so two to-many joins on separate
-/// paths would multiply each other's rows. Refuse them unless one continues the other.
+/// An aggregate is grouped after every relationship of its field is joined. Any two to-many joins can
+/// multiply rows from the earlier relationship, even when the second relationship continues the first.
+/// Refuse them until each level can be aggregated independently.
 fn ensure_one_to_many_path(
     graph: &Graph<RelationNode, DatasetLink>,
     qualified_column: &DFColumn,
@@ -636,8 +636,6 @@ fn ensure_one_to_many_path(
         .collect();
     for (i, (source, target)) in to_many.iter().enumerate() {
         for (other_source, other_target) in &to_many[i + 1..] {
-            if !has_path_connecting(graph, *target, *other_source, None)
-                && !has_path_connecting(graph, *other_target, *source, None)
             {
                 let qualified = |node: NodeIndex| {
                     std::iter::once(
