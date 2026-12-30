@@ -1524,6 +1524,16 @@ mod test {
                             .build(),
                     )
                     .column(
+                        ColumnBuilder::new_calculated("sum_order_totals", "bigint")
+                            .expression("sum(orders.total)")
+                            .build(),
+                    )
+                    .column(
+                        ColumnBuilder::new_calculated("average_order_total", "double")
+                            .expression("avg(orders.total)")
+                            .build(),
+                    )
+                    .column(
                         ColumnBuilder::new_calculated("item_units", "bigint")
                             .expression("sum(orders.items.qty)")
                             .build(),
@@ -1531,6 +1541,16 @@ mod test {
                     .column(
                         ColumnBuilder::new_calculated("min_order_plus_units", "bigint")
                             .expression("min(orders.total) + sum(orders.items.qty)")
+                            .build(),
+                    )
+                    .column(
+                        ColumnBuilder::new_calculated("max_order_plus_units", "bigint")
+                            .expression("max(orders.total) + sum(orders.items.qty)")
+                            .build(),
+                    )
+                    .column(
+                        ColumnBuilder::new_calculated("distinct_order_count", "bigint")
+                            .expression("count(distinct orders.o_id)")
                             .build(),
                     )
                     .column(
@@ -1602,19 +1622,29 @@ mod test {
             }
         };
 
-        let err = plan("select spend_plus_units from customers")
-            .await
-            .expect_err("summing order totals after joining items multiplies order rows");
-        assert!(
-            err.to_string().contains("aggregates through two to-many relationship paths"),
-            "{err}"
-        );
+        for sql in [
+            "select spend_plus_units from customers",
+            "select sum_order_totals from customers",
+            "select average_order_total from customers",
+        ] {
+            let err = plan(sql)
+                .await
+                .expect_err("a parent-grain aggregate is multiplied by descendant rows");
+            assert!(
+                err.to_string().contains("aggregates through two to-many relationship paths"),
+                "{sql}: {err}"
+            );
+        }
 
         // Aggregating only the leaf rows does not duplicate those rows.
         plan("select item_units from customers").await?;
 
-        // MIN is insensitive to repeated rows, so it remains safe alongside the leaf SUM.
+        // MIN and MAX are insensitive to repeated rows, so they remain safe.
         plan("select min_order_plus_units from customers").await?;
+        plan("select max_order_plus_units from customers").await?;
+
+        // DISTINCT removes duplicate parent values introduced by the descendant join.
+        plan("select distinct_order_count from customers").await?;
 
         // Combining a parent value with a leaf value makes the aggregate operate at leaf grain.
         plan("select line_item_value from customers").await?;
