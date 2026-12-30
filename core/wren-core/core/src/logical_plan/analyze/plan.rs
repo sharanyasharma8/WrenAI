@@ -681,7 +681,7 @@ fn ensure_one_to_many_path(
                             };
                             column.relation.as_ref().is_some_and(|relation| {
                                 relation.table() == descendant.dataset.name()
-                                    || relation.table() == descendant.alias
+                                    || relation.table() == descendant.alias.as_str()
                             })
                         })
                     });
