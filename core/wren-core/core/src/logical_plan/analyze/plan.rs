@@ -660,7 +660,7 @@ fn ensure_one_to_many_path(
                     ) {
                         return false;
                     }
-                    find_column_exprs(std::iter::once(aggregate)).iter().any(|column| {
+                    find_column_exprs(std::slice::from_ref(aggregate)).iter().any(|column| {
                         let Expr::Column(column) = column else {
                             return false;
                         };
