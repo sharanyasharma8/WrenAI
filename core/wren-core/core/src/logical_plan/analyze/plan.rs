@@ -12,7 +12,7 @@ use datafusion::common::{
 };
 use datafusion::error::{DataFusionError, Result};
 use datafusion::logical_expr::expr::WildcardOptions;
-use datafusion::logical_expr::utils::find_aggregate_exprs;
+use datafusion::logical_expr::utils::{find_aggregate_exprs, find_column_exprs};
 use datafusion::logical_expr::{
     col, Expr, Extension, LogicalPlan, UserDefinedLogicalNode, UserDefinedLogicalNodeCore,
 };
@@ -520,7 +520,7 @@ impl ModelPlanNodeBuilder {
         else {
             return plan_err!("Required dataset not found for {}", qualified_column);
         };
-        ensure_one_to_many_path(column_graph, qualified_column)?;
+        ensure_one_to_many_path(column_graph, qualified_column, &col_expr)?;
 
         // The calculation column is provided by the CalculationPlanNode.
         let _ = &self.required_exprs_buffer.insert(OrdExpr::new(col(format!(
@@ -622,21 +622,57 @@ impl ModelPlanNodeBuilder {
     }
 }
 
-/// An aggregate is grouped after every relationship of its field is joined. Any two to-many joins can
-/// multiply rows from the earlier relationship, even when the second relationship continues the first.
-/// Refuse them until each level can be aggregated independently.
+/// An aggregate is grouped after every relationship of its field is joined. Separate to-many paths
+/// multiply each other's rows. A nested to-many path can also multiply rows from an earlier model when an
+/// aggregate reads that earlier model's columns (for example, summing order totals after joining order items).
+/// Aggregates over the leaf model remain safe, as do idempotent aggregates such as MIN and MAX.
 fn ensure_one_to_many_path(
     graph: &Graph<RelationNode, DatasetLink>,
     qualified_column: &DFColumn,
+    expr: &Expr,
 ) -> Result<()> {
     let to_many: Vec<_> = graph
         .edge_indices()
         .filter(|edge| !graph[*edge].join_type.is_to_one())
         .filter_map(|edge| graph.edge_endpoints(edge))
         .collect();
+    let aggregates = find_aggregate_exprs(std::iter::once(expr));
+
     for (i, (source, target)) in to_many.iter().enumerate() {
         for (other_source, other_target) in &to_many[i + 1..] {
-            {
+            let nested_parent = if has_path_connecting(graph, *target, *other_source, None) {
+                Some(*other_source)
+            } else if has_path_connecting(graph, *other_target, *source, None) {
+                Some(*source)
+            } else {
+                None
+            };
+
+            let has_unsafe_nested_aggregate = nested_parent.is_some_and(|parent| {
+                let parent_model = graph[parent].dataset.name();
+                aggregates.iter().any(|aggregate| {
+                    let Expr::AggregateFunction(function) = aggregate else {
+                        return false;
+                    };
+                    if !matches!(
+                        function.func.name().to_ascii_lowercase().as_str(),
+                        "sum" | "count" | "avg"
+                    ) {
+                        return false;
+                    }
+                    find_column_exprs(std::iter::once(aggregate)).iter().any(|column| {
+                        let Expr::Column(column) = column else {
+                            return false;
+                        };
+                        column
+                            .relation
+                            .as_ref()
+                            .is_some_and(|relation| relation.table() == parent_model)
+                    })
+                })
+            });
+
+            if nested_parent.is_none() || has_unsafe_nested_aggregate {
                 let qualified = |node: NodeIndex| {
                     std::iter::once(
                         qualified_column.relation.as_ref().map_or("", |r| r.table()),
