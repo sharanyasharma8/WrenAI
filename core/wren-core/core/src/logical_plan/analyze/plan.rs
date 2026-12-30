@@ -652,6 +652,7 @@ fn ensure_one_to_many_path(
 
             let has_unsafe_nested_aggregate = nested_models.is_some_and(|(parent, child)| {
                 let parent_model = graph[parent].dataset.name();
+                let parent_alias = graph[parent].alias.as_str();
                 aggregates.iter().any(|aggregate| {
                     let Expr::AggregateFunction(function) = aggregate else {
                         return false;
@@ -668,7 +669,9 @@ fn ensure_one_to_many_path(
                         column
                             .relation
                             .as_ref()
-                            .is_some_and(|relation| relation.table() == parent_model)
+                            .is_some_and(|relation| {
+                                relation.table() == parent_model || relation.table() == parent_alias
+                            })
                     });
                     let references_descendant = graph.node_indices().any(|node| {
                         if node != child && !has_path_connecting(graph, child, node, None) {
