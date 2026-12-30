@@ -668,7 +668,10 @@ fn ensure_one_to_many_path(
                         column
                             .relation
                             .as_ref()
-                            .is_some_and(|relation| relation.table() == parent_model)
+                            .is_some_and(|relation| {
+                                relation.table() == parent_model
+                                    || relation.table() == graph[parent].alias.as_str()
+                            })
                     });
                     let references_descendant = graph.node_indices().any(|node| {
                         if node != child && !has_path_connecting(graph, child, node, None) {
