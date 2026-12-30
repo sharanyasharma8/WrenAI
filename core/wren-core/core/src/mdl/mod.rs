@@ -1506,6 +1506,113 @@ mod test {
         Ok(())
     }
 
+    fn nested_to_many_manifest() -> Manifest {
+        ManifestBuilder::new()
+            .catalog("wren")
+            .schema("test")
+            .model(
+                ModelBuilder::new("customers")
+                    .table_reference("customers")
+                    .column(ColumnBuilder::new("c_id", "int").build())
+                    .column(
+                        ColumnBuilder::new_relationship("orders", "orders", "customer_orders")
+                            .build(),
+                    )
+                    .column(
+                        ColumnBuilder::new_calculated("spend_plus_units", "bigint")
+                            .expression("sum(orders.total) + sum(orders.items.qty)")
+                            .build(),
+                    )
+                    .column(
+                        ColumnBuilder::new_calculated("item_units", "bigint")
+                            .expression("sum(orders.items.qty)")
+                            .build(),
+                    )
+                    .column(
+                        ColumnBuilder::new_calculated("min_order_plus_units", "bigint")
+                            .expression("min(orders.total) + sum(orders.items.qty)")
+                            .build(),
+                    )
+                    .primary_key("c_id")
+                    .build(),
+            )
+            .model(
+                ModelBuilder::new("orders")
+                    .table_reference("orders")
+                    .column(ColumnBuilder::new("o_id", "int").build())
+                    .column(ColumnBuilder::new("c_id", "int").build())
+                    .column(ColumnBuilder::new("total", "int").build())
+                    .column(
+                        ColumnBuilder::new_relationship("items", "items", "order_items").build(),
+                    )
+                    .primary_key("o_id")
+                    .build(),
+            )
+            .model(
+                ModelBuilder::new("items")
+                    .table_reference("items")
+                    .column(ColumnBuilder::new("i_id", "int").build())
+                    .column(ColumnBuilder::new("o_id", "int").build())
+                    .column(ColumnBuilder::new("qty", "int").build())
+                    .primary_key("i_id")
+                    .build(),
+            )
+            .relationship(
+                RelationshipBuilder::new("customer_orders")
+                    .model("customers")
+                    .model("orders")
+                    .join_type(JoinType::OneToMany)
+                    .condition("customers.c_id = orders.c_id")
+                    .build(),
+            )
+            .relationship(
+                RelationshipBuilder::new("order_items")
+                    .model("orders")
+                    .model("items")
+                    .join_type(JoinType::OneToMany)
+                    .condition("orders.o_id = items.o_id")
+                    .build(),
+            )
+            .build()
+    }
+
+    #[tokio::test]
+    async fn test_nested_to_many_aggregates_only_rejects_parent_row_multiplication() -> Result<()> {
+        let analyzed_mdl = Arc::new(AnalyzedWrenMDL::analyze(
+            nested_to_many_manifest(),
+            Arc::new(HashMap::default()),
+            Mode::Unparse,
+        )?);
+        let plan = |sql: &'static str| {
+            let analyzed_mdl = Arc::clone(&analyzed_mdl);
+            async move {
+                transform_sql_with_ctx(
+                    &create_wren_ctx(None, None),
+                    analyzed_mdl,
+                    &[],
+                    Arc::new(HashMap::new()),
+                    sql,
+                )
+                .await
+            }
+        };
+
+        let err = plan("select spend_plus_units from customers")
+            .await
+            .expect_err("summing order totals after joining items multiplies order rows");
+        assert!(
+            err.to_string().contains("aggregates through two to-many relationship paths"),
+            "{err}"
+        );
+
+        // Aggregating only the leaf rows does not duplicate those rows.
+        plan("select item_units from customers").await?;
+
+        // MIN is insensitive to repeated rows, so it remains safe alongside the leaf SUM.
+        plan("select min_order_plus_units from customers").await?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn test_aggregate_over_two_to_many_paths_fails() -> Result<()> {
         // Both paths would join before the group by, so each count would be multiplied by the other's rows.
