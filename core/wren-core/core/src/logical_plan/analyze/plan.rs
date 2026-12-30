@@ -685,7 +685,9 @@ fn ensure_one_to_many_path(
                             })
                         })
                     });
-                    references_parent && !references_descendant
+                    // An aggregate without column references (for example, COUNT(*)) is also
+                    // evaluated at the parent grain and is multiplied by descendant rows.
+                    (references_parent || columns.is_empty()) && !references_descendant
                 })
             });
 
